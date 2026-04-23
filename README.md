@@ -78,3 +78,52 @@ Settings are persisted in `apps/server/config/calibration.json`:
 - **Controls**: Live visualization of sticks and emergency stop buttons.
 - **Calibration**: Real-time tuning of controller logic.
 - **Telemetry**: Battery voltage and system uptime.
+
+## 👁 Vision Modes And Recognition
+
+### Routes
+- `/agente`: full vision mode. Runs both face recognition and license plate recognition.
+- `/cars`: plate-only vision mode. The Python vision service skips face detection work in this route to free processing time for plate recognition.
+
+### Detection FPS
+- The vision header now uses a manual numeric `Processing FPS` input instead of a dropdown.
+- The value is persisted in `apps/server/config/calibration.json` as `detectionFps`.
+- `/agente` and `/cars` share the same persisted FPS setting.
+
+### Face Recognition
+- Faces are stored in `apps/server/config/faces_db.json`.
+- Unknown faces appear in the right-side `Face Roster`.
+- Clicking a face card lets the operator assign an uppercase name.
+- If the same name already exists, samples are merged into the existing record instead of creating a duplicate identity.
+- Dismissing a face with `X` removes it from the roster and deletes it from `faces_db.json`.
+- Unknown faces draw green boxes. Identified faces draw blue boxes and linger briefly after detection loss.
+
+### Plate Recognition
+- Plates are stored in `apps/server/config/plates_db.json`.
+- New unmatched plates are OCR-attempted with Tesseract. If at least 4 alphanumeric characters are extracted, that value is used as the initial uppercase plate label.
+- Plate matching uses normalized yellow-plate preprocessing so comparison focuses more on dark characters over the yellow background, which is more robust to tilt and lighting than comparing raw crops directly.
+- Unknown or newly detected plates appear in the left-side `Plate Roster`.
+- Clicking a plate card lets the operator correct the plate text. If the same plate already exists, samples are merged into the existing record instead of creating duplicates.
+- Dismissing a plate with `X` removes it from the roster and deletes it from `plates_db.json`.
+
+### Plate Border Colors
+- Yellow: plate detected, but not yet recognized as a known saved plate.
+- Orange: recognized plate with a saved label, but not yet classified by the allowlist layer.
+- Green: recognized plate exists in the allowlist and `isEnabled` is `true`.
+- Red: recognized plate is either not present in the allowlist, or present with `isEnabled: false`.
+
+### Allowed Vehicles
+- Allowed vehicle records live in `apps/server/config/allowed_vehicles.json`.
+- Each entry uses:
+  - `plateNumber`
+  - `isEnabled`
+  - `houseNumber`
+- The repository currently seeds demo values for `OMG650`, `ABC123`, and `XYZ789`.
+
+### OCR Dependency
+- Plate OCR requires both the Python `pytesseract` package and the system `tesseract` binary to be available.
+- On Ubuntu, install the binary with:
+
+```bash
+sudo apt install -y tesseract-ocr
+```
