@@ -1,0 +1,15 @@
+{
+  "name": "scooter-control",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev --workspace=apps/server\" \"npm run dev --workspace=apps/ui\" \"python3 apps/server/src/vision_service.py\"",
+    "build": "npm run build --workspaces",
+    "start:server": "npm run start --workspace=apps/server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}

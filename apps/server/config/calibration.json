@@ -1,0 +1,13 @@
+{
+  "deadzone": 0.1,
+  "maxThrottle": 1,
+  "steeringInvert": false,
+  "throttleInvert": false,
+  "serialPort": "auto",
+  "cameraDevice": "/dev/video0",
+  "cameraWidth": 640,
+  "cameraHeight": 480,
+  "cameraFps": 12,
+  "detectionFps": 0.5,
+  "faceMatchThreshold": 12
+}
