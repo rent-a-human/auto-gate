@@ -10,22 +10,33 @@ from pathlib import Path
 from PIL import Image
 import imagehash
 import io
+try:
+    import pytesseract
+except Exception:
+    pytesseract = None
 
 # Configuration
 STREAM_URL = "http://127.0.0.1:8081/stream"
 API_URL = "http://127.0.0.1:8082/detections"
 FPS_LIMIT = 12           # Reduced to 12 as requested
 DETECTIONS_POST_TIMEOUT = 1.0
+VISION_MODE = "all"
 CONFIRM_FRAMES = 2      # Frames needed to reveal a new object
 MAX_MISSING_TIME = 2.0  # Reduced to quickly clear stale records on refresh
 SMOOTHING_FACTOR = 0.5   # Coordinate smoothing (0-1, lower is smoother)
 FACE_DB_PATH = Path(__file__).resolve().parent.parent / "config" / "faces_db.json"
+PLATE_DB_PATH = Path(__file__).resolve().parent.parent / "config" / "plates_db.json"
 FACE_HASH_THRESHOLD = 12
 FACE_DB_RELOAD_SECONDS = 1
 UNKNOWN_FACE_NAME = "UNKNOWN PERSON"
 DISMISSED_FACE_NAME = "__DISMISSED__"
 FACE_SAMPLE_STACK_DISTANCE = 3
 MAX_FACE_SAMPLES = 24
+PLATE_DB_RELOAD_SECONDS = 1
+PLATE_IDENTITY_THRESHOLD = 12
+MIN_PLATE_CHARS = 4
+UNKNOWN_PLATE_NAME = "UNKNOWN PLATE"
+PLATE_SAMPLE_STACK_DISTANCE = 4
 
 # Plate deduplication
 PLATE_HASH_THRESHOLD = 8   # Max Hamming distance to consider plates "the same"
@@ -34,6 +45,54 @@ _last_plate_hash = None    # imagehash of the last plate crop we sent
 # Padding (pixels) added around the detected plate bounding box before cropping
 PLATE_PAD_H = 40   # horizontal — extra width to capture full plate numbers
 PLATE_PAD_V = 10   # vertical   — small buffer top/bottom
+
+
+def normalize_plate_crop(crop_bgr):
+    if crop_bgr is None or crop_bgr.size == 0:
+        return None
+
+    crop = crop_bgr.copy()
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    yellow_mask = cv2.inRange(hsv, np.array([10, 35, 55]), np.array([45, 255, 255]))
+    yellow_mask = cv2.morphologyEx(yellow_mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+
+    coords = cv2.findNonZero(yellow_mask)
+    if coords is not None:
+        x, y, w, h = cv2.boundingRect(coords)
+        if w > 20 and h > 10:
+            crop = crop[y:y+h, x:x+w]
+            hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            yellow_mask = cv2.inRange(hsv, np.array([10, 35, 55]), np.array([45, 255, 255]))
+            yellow_mask = cv2.morphologyEx(yellow_mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    gray = cv2.equalizeHist(gray)
+    gray = cv2.resize(gray, (192, 64), interpolation=cv2.INTER_CUBIC)
+    yellow_mask = cv2.resize(yellow_mask, (192, 64), interpolation=cv2.INTER_NEAREST)
+
+    letter_mask = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        31,
+        12,
+    )
+    yellow_mask = cv2.dilate(yellow_mask, np.ones((3, 3), np.uint8), iterations=1)
+    if cv2.countNonZero(yellow_mask) > 0:
+        letter_mask = cv2.bitwise_and(letter_mask, yellow_mask)
+
+    letter_mask = cv2.morphologyEx(letter_mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    letter_mask = cv2.morphologyEx(letter_mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    return letter_mask
+
+
+def compute_plate_hash(crop_bgr):
+    normalized = normalize_plate_crop(crop_bgr)
+    if normalized is None or normalized.size == 0:
+        return None
+    return imagehash.average_hash(Image.fromarray(normalized))
 
 
 class FaceDatabase:
@@ -236,6 +295,199 @@ class FaceDatabase:
         return None
 
 
+class PlateDatabase:
+    def __init__(self, db_path):
+        self.db_path = Path(db_path)
+        self.entries = []
+        self.last_reload_at = 0.0
+        self._load(force=True)
+
+    def _ensure_file(self):
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.db_path.exists():
+            self.db_path.write_text("[]", encoding="utf-8")
+
+    def _normalize_name(self, name):
+        normalized = "".join(ch for ch in str(name or "").upper() if ch.isalnum())
+        return normalized
+
+    def _rehash_crop(self, crop_b64, fallback_hash_hex=None):
+        if not crop_b64:
+            return fallback_hash_hex
+        try:
+            crop_bytes = base64.b64decode(crop_b64)
+            crop_array = np.frombuffer(crop_bytes, np.uint8)
+            crop = cv2.imdecode(crop_array, cv2.IMREAD_COLOR)
+            if crop is None or crop.size == 0:
+                return fallback_hash_hex
+            phash = compute_plate_hash(crop)
+            return str(phash) if phash is not None else fallback_hash_hex
+        except Exception:
+            return fallback_hash_hex
+
+    def _sample_from_fields(self, entry):
+        phash_hex = self._rehash_crop(entry.get("crop_b64"), entry.get("phash_hex"))
+        crop_b64 = entry.get("crop_b64")
+        if not phash_hex or not crop_b64:
+            return None
+        return {
+            "phash_hex": phash_hex,
+            "crop_b64": crop_b64,
+            "seen_at": entry.get("first_seen"),
+        }
+
+    def _get_samples(self, entry):
+        samples = []
+        if isinstance(entry.get("samples"), list):
+            for sample in entry["samples"]:
+                if not isinstance(sample, dict):
+                    continue
+                phash_hex = self._rehash_crop(sample.get("crop_b64"), sample.get("phash_hex"))
+                crop_b64 = sample.get("crop_b64")
+                if not phash_hex or not crop_b64:
+                    continue
+                samples.append({
+                    "phash_hex": phash_hex,
+                    "crop_b64": crop_b64,
+                    "seen_at": sample.get("seen_at") or entry.get("first_seen"),
+                })
+
+        legacy_sample = self._sample_from_fields(entry)
+        if legacy_sample and not any(sample["phash_hex"] == legacy_sample["phash_hex"] for sample in samples):
+            samples.append(legacy_sample)
+
+        return samples[-MAX_FACE_SAMPLES:]
+
+    def _normalize_entry(self, entry):
+        samples = self._get_samples(entry)
+        latest_sample = samples[-1] if samples else None
+        first_seen = entry.get("first_seen") or (
+            samples[0].get("seen_at") if samples else datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        )
+        normalized_name = self._normalize_name(entry.get("name"))
+        return {
+            "id": entry.get("id") or str(uuid.uuid4())[:8],
+            "name": normalized_name,
+            "first_seen": first_seen,
+            "samples": samples,
+            "phash_hex": latest_sample["phash_hex"] if latest_sample else entry.get("phash_hex"),
+            "crop_b64": latest_sample["crop_b64"] if latest_sample else entry.get("crop_b64"),
+        }
+
+    def _load(self, force=False):
+        now = time.time()
+        if not force and (now - self.last_reload_at) < PLATE_DB_RELOAD_SECONDS:
+            return
+        self._ensure_file()
+        try:
+            raw = json.loads(self.db_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, list):
+                raw = []
+        except Exception as exc:
+            print(f"Plate DB read error: {exc}")
+            raw = []
+        self.entries = [
+            self._normalize_entry(entry)
+            for entry in raw
+            if isinstance(entry, dict) and self._normalize_name(entry.get("name"))
+        ]
+        self.last_reload_at = now
+
+    def save(self):
+        self.entries = [
+            self._normalize_entry(entry)
+            for entry in self.entries
+            if self._normalize_name(entry.get("name"))
+        ]
+        self._ensure_file()
+        self.db_path.write_text(json.dumps(self.entries, indent=2), encoding="utf-8")
+        self.last_reload_at = time.time()
+
+    def find_by_name(self, plate_name):
+        normalized_name = self._normalize_name(plate_name)
+        for entry in self.entries:
+            if entry.get("name") == normalized_name:
+                return entry
+        return None
+
+    def find_match(self, phash):
+        self._load()
+        best_entry = None
+        best_distance = None
+        for entry in self.entries:
+            for sample in self._get_samples(entry):
+                try:
+                    distance = phash - imagehash.hex_to_hash(sample["phash_hex"])
+                except Exception:
+                    continue
+                if best_distance is None or distance < best_distance:
+                    best_entry = entry
+                    best_distance = distance
+
+        if best_entry is None or best_distance is None or best_distance > PLATE_IDENTITY_THRESHOLD:
+            return None, best_distance
+
+        return best_entry, best_distance
+
+    def append_sample(self, plate_id, plate_name, phash, crop_b64):
+        self._load(force=True)
+        normalized_name = self._normalize_name(plate_name)
+        phash_hex = str(phash)
+        seen_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+        for entry in self.entries:
+            if entry.get("id") != plate_id:
+                continue
+            if normalized_name:
+                entry["name"] = normalized_name
+            samples = self._get_samples(entry)
+            for sample in samples:
+                try:
+                    if phash - imagehash.hex_to_hash(sample["phash_hex"]) <= PLATE_SAMPLE_STACK_DISTANCE:
+                        return entry
+                except Exception:
+                    continue
+
+            samples.append({
+                "phash_hex": phash_hex,
+                "crop_b64": crop_b64,
+                "seen_at": seen_at,
+            })
+            entry["samples"] = samples[-MAX_FACE_SAMPLES:]
+            entry["phash_hex"] = phash_hex
+            entry["crop_b64"] = crop_b64
+            self.save()
+            return entry
+        return None
+
+    def register_or_merge(self, plate_name, phash, crop_b64):
+        self._load(force=True)
+        normalized_name = self._normalize_name(plate_name)
+        if len(normalized_name) < MIN_PLATE_CHARS:
+            return None
+
+        existing = self.find_by_name(normalized_name)
+        if existing:
+            return self.append_sample(existing["id"], normalized_name, phash, crop_b64)
+
+        first_seen = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        entry = {
+            "id": str(uuid.uuid4())[:8],
+            "name": normalized_name,
+            "phash_hex": str(phash),
+            "crop_b64": crop_b64,
+            "first_seen": first_seen,
+            "samples": [{
+                "phash_hex": str(phash),
+                "crop_b64": crop_b64,
+                "seen_at": first_seen,
+            }],
+        }
+        self.entries.append(entry)
+        self.save()
+        return entry
+
+
 def get_stream_frames():
     try:
         r = requests.get(STREAM_URL, stream=True, timeout=5)
@@ -271,6 +523,64 @@ def encode_crop(frame_bgr, x, y, w, h):
     return b64, phash
 
 
+def encode_plate_crop(frame_bgr, x, y, w, h):
+    crop = frame_bgr[y:y+h, x:x+w]
+    if crop.size == 0:
+        return None, None
+    ok, buf = cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        return None, None
+    b64 = base64.b64encode(buf.tobytes()).decode('utf-8')
+    phash = compute_plate_hash(crop)
+    return b64, phash
+
+
+def extract_plate_text(frame_bgr, x, y, w, h):
+    if pytesseract is None:
+        return None, None
+
+    crop = frame_bgr[y:y+h, x:x+w]
+    if crop.size == 0:
+        return None, None
+
+    letter_mask = normalize_plate_crop(crop)
+    if letter_mask is None:
+        return None, None
+
+    ocr_img = cv2.bitwise_not(letter_mask)
+    ocr_img = cv2.copyMakeBorder(ocr_img, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
+    config = "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    try:
+        data = pytesseract.image_to_data(
+            ocr_img,
+            config=config,
+            output_type=pytesseract.Output.DICT,
+        )
+    except Exception as exc:
+        print(f"Plate OCR failed: {exc}")
+        return None, None
+
+    text_parts = []
+    confidences = []
+    for text, conf in zip(data.get("text", []), data.get("conf", [])):
+        normalized_text = "".join(ch for ch in str(text).upper() if ch.isalnum())
+        if normalized_text:
+            text_parts.append(normalized_text)
+        try:
+            conf_value = float(conf)
+        except Exception:
+            continue
+        if conf_value >= 0:
+            confidences.append(conf_value)
+
+    normalized = "".join(text_parts)
+    if len(normalized) < MIN_PLATE_CHARS:
+        return None, None
+
+    ocr_confidence = (sum(confidences) / len(confidences) / 100.0) if confidences else 0.0
+    return normalized, max(0.0, min(1.0, ocr_confidence))
+
+
 def compute_face_confidence(distance):
     if distance is None:
         return 0.0
@@ -279,11 +589,20 @@ def compute_face_confidence(distance):
     return max(0.0, min(1.0, confidence))
 
 
+def compute_plate_confidence(distance):
+    if distance is None:
+        return 0.0
+    threshold = max(1, float(PLATE_IDENTITY_THRESHOLD))
+    confidence = 1.0 - (float(distance) / threshold)
+    return max(0.0, min(1.0, confidence))
+
+
 def main():
-    global FPS_LIMIT, FACE_HASH_THRESHOLD, _last_plate_hash
+    global FPS_LIMIT, FACE_HASH_THRESHOLD, VISION_MODE, _last_plate_hash
     print("Vision Service starting (v7: Plate Crop + Dedup, no OCR)...")
     face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
     face_db = FaceDatabase(FACE_DB_PATH)
+    plate_db = PlateDatabase(PLATE_DB_PATH)
     last_process_time = 0
 
     for frame_bytes in get_stream_frames():
@@ -298,11 +617,10 @@ def main():
 
         height, width = frame.shape[:2]
 
-        # Convert to grayscale for face detection
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-
-        # Detect faces
-        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=6, minSize=(100, 100))
+        faces = []
+        if VISION_MODE != "plates":
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=6, minSize=(100, 100))
 
         # Detect yellow license plates using HSV masking
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -380,7 +698,10 @@ def main():
             ph = py2 - py1
 
             # Crop & hash for deduplication (use padded region)
-            b64_crop, phash = encode_crop(frame, px1, py1, pw, ph)
+            b64_crop, phash = encode_plate_crop(frame, px1, py1, pw, ph)
+            plate_id = None
+            plate_name = None
+            plate_confidence = 0.0
 
             plate_changed = True
             if phash is not None and _last_plate_hash is not None:
@@ -391,10 +712,29 @@ def main():
             if phash is not None and plate_changed:
                 _last_plate_hash = phash
 
+            if phash is not None and b64_crop:
+                matched_plate, distance = plate_db.find_match(phash)
+                if matched_plate:
+                    plate_id = matched_plate["id"]
+                    plate_name = matched_plate["name"]
+                    plate_confidence = compute_plate_confidence(distance)
+                    if plate_changed:
+                        updated_plate = plate_db.append_sample(plate_id, plate_name, phash, b64_crop)
+                        if updated_plate:
+                            plate_name = updated_plate["name"]
+                else:
+                    ocr_name, ocr_confidence = extract_plate_text(frame, px1, py1, pw, ph)
+                    if ocr_name:
+                        new_plate = plate_db.register_or_merge(ocr_name, phash, b64_crop)
+                        if new_plate:
+                            plate_id = new_plate["id"]
+                            plate_name = new_plate["name"]
+                            plate_confidence = ocr_confidence
+
             det_payload = {
                 "id": str(uuid.uuid4())[:8],
                 "label": "license plate",
-                "confidence": 0.95,
+                "confidence": plate_confidence if plate_confidence > 0 else 0.45,
                 "box": {
                     "x": (px1 / width) * 100,
                     "y": (py1 / height) * 100,
@@ -403,6 +743,10 @@ def main():
                 },
                 "plate_changed": bool(plate_changed),
             }
+            if plate_id:
+                det_payload["plate_id"] = plate_id
+            if plate_name:
+                det_payload["plate_name"] = plate_name
 
             # Always send the crop so the UI can display it;
             # plate_changed=False signals the future text-extraction layer to skip the API call.
@@ -419,6 +763,8 @@ def main():
                     FPS_LIMIT = float(data['detection_fps'])
                 if 'face_match_threshold' in data:
                     FACE_HASH_THRESHOLD = int(data['face_match_threshold'])
+                if 'vision_mode' in data:
+                    VISION_MODE = "plates" if data['vision_mode'] == 'plates' else "all"
             else:
                 print(f"Detection API error: status={r.status_code}")
         except Exception as exc:

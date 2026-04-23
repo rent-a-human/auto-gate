@@ -3,6 +3,7 @@ import { CameraOff } from 'lucide-react';
 import { DetectionOverlay, Detection } from './DetectionOverlay';
 import { PlateWidget } from './PlateWidget';
 import { FaceRosterPanel } from './FaceRosterPanel';
+import { PlateRosterPanel } from './PlateRosterPanel';
 
 interface CameraPanelProps {
   streamUrl: string;
@@ -14,6 +15,8 @@ interface CameraPanelProps {
 export const CameraPanel: React.FC<CameraPanelProps> = ({ streamUrl, fps, online, detections = [] }) => {
   const [faceNameOverrides, setFaceNameOverrides] = useState<Record<string, string>>({});
   const [hiddenFaceIds, setHiddenFaceIds] = useState<string[]>([]);
+  const [plateNameOverrides, setPlateNameOverrides] = useState<Record<string, string>>({});
+  const [hiddenPlateIds, setHiddenPlateIds] = useState<string[]>([]);
 
   // Pick the most-recently detected plate crop to show in the widget.
   // We take the first plate detection that carries a crop image.
@@ -42,10 +45,39 @@ export const CameraPanel: React.FC<CameraPanelProps> = ({ streamUrl, fps, online
             detections={detections}
             faceNameOverrides={faceNameOverrides}
             hiddenFaceIds={hiddenFaceIds}
+            plateNameOverrides={plateNameOverrides}
           />
 
           {/* Plate crop widget — top-right corner */}
           <PlateWidget plateCrop={latestPlateCrop} />
+          <PlateRosterPanel
+            detections={detections}
+            plateNameOverrides={plateNameOverrides}
+            hiddenPlateIds={hiddenPlateIds}
+            onPlateNamed={(plateIds, plateName) => {
+              setPlateNameOverrides((current) => {
+                const next = { ...current };
+                for (const plateId of plateIds) {
+                  next[plateId] = plateName;
+                }
+                return next;
+              });
+              setHiddenPlateIds((current) => {
+                const next = new Set(current);
+                for (const plateId of plateIds) {
+                  next.add(plateId);
+                }
+                return Array.from(next);
+              });
+            }}
+            onPlateDismissed={(plateId) => {
+              setHiddenPlateIds((current) => (
+                current.includes(plateId)
+                  ? current
+                  : [...current, plateId]
+              ));
+            }}
+          />
           <FaceRosterPanel
             detections={detections}
             faceNameOverrides={faceNameOverrides}

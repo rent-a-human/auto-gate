@@ -1,0 +1,17 @@
+[
+  {
+    "plateNumber": "OMG650",
+    "isEnabled": true,
+    "houseNumber": "12A"
+  },
+  {
+    "plateNumber": "ABC123",
+    "isEnabled": false,
+    "houseNumber": "9B"
+  },
+  {
+    "plateNumber": "XYZ789",
+    "isEnabled": true,
+    "houseNumber": "21"
+  }
+]

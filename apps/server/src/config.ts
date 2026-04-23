@@ -13,6 +13,7 @@ export interface CalibrationConfig {
   cameraFps: number;
   detectionFps: number;
   faceMatchThreshold: number;
+  visionMode: 'all' | 'plates';
 }
 
 const CONFIG_PATH = path.join(__dirname, '../config/calibration.json');
@@ -35,6 +36,7 @@ export function loadConfig(): CalibrationConfig {
       cameraFps: 30,
       detectionFps: 12,
       faceMatchThreshold: 12,
+      visionMode: 'all',
     };
   }
 }

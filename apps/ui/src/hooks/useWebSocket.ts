@@ -10,6 +10,7 @@ export interface Telemetry {
   emergencyStop: boolean;
   fps: number;
   faceMatchThreshold: number;
+  visionMode: 'all' | 'plates';
   proximity: number[];
 }
 
@@ -23,6 +24,7 @@ export const useWebSocket = (url: string) => {
     emergencyStop: false,
     fps: 0,
     faceMatchThreshold: 12,
+    visionMode: 'all',
     proximity: [0, 0, 0, 0],
   });
   const [detections, setDetections] = useState<Detection[]>([]);

@@ -73,11 +73,33 @@ function Dashboard() {
 }
 
 function AgenteRoute() {
-  const { telemetry, detections, sendCommand } = useWebSocket(WS_URL);
-  
-  // Notice we pass both telemetry and detections separately to Match the hooks interface
-  // Wait, AgenteView expects telemetry property, but we might just use detections inside AgenteView
-  return <AgenteView wsUrl={WS_URL} telemetry={{...telemetry, detections}} sendCommand={sendCommand} />;
+  const { telemetry, detections, sendCommand, connected } = useWebSocket(WS_URL);
+
+  return (
+    <AgenteView
+      wsUrl={WS_URL}
+      telemetry={{ ...telemetry, detections }}
+      sendCommand={sendCommand}
+      connected={connected}
+      title="Agente Vision System"
+      visionMode="all"
+    />
+  );
+}
+
+function CarsRoute() {
+  const { telemetry, detections, sendCommand, connected } = useWebSocket(WS_URL);
+
+  return (
+    <AgenteView
+      wsUrl={WS_URL}
+      telemetry={{ ...telemetry, detections }}
+      sendCommand={sendCommand}
+      connected={connected}
+      title="Cars Vision System"
+      visionMode="plates"
+    />
+  );
 }
 
 function App() {
@@ -86,6 +108,7 @@ function App() {
       <Routes>
         <Route path="/" element={<Dashboard />} />
         <Route path="/agente" element={<AgenteRoute />} />
+        <Route path="/cars" element={<CarsRoute />} />
       </Routes>
     </Router>
   );

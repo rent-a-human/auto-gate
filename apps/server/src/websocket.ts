@@ -11,6 +11,7 @@ export interface TelemetryData {
   emergencyStop: boolean;
   fps: number;
   faceMatchThreshold: number;
+  visionMode: 'all' | 'plates';
   proximity: number[];
   detections?: any[]; // Keep it simple for now, can be shaped in UI
 }

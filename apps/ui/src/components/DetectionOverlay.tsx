@@ -15,6 +15,11 @@ export interface Detection {
   plate_crop?: string;
   /** False when the plate is visually identical to the previous frame (dedup) */
   plate_changed?: boolean;
+  plate_id?: string;
+  plate_name?: string;
+  plate_allowed?: boolean;
+  plate_house_number?: string;
+  plate_registry_match?: boolean;
   face_id?: string;
   face_name?: string;
   face_crop?: string;
@@ -25,6 +30,7 @@ interface DetectionOverlayProps {
   detections: Detection[];
   faceNameOverrides?: Record<string, string>;
   hiddenFaceIds?: string[];
+  plateNameOverrides?: Record<string, string>;
 }
 
 interface PersistedKnownFace {
@@ -36,11 +42,20 @@ interface PersistedKnownFace {
 }
 
 const UNKNOWN_FACE_NAME = 'UNKNOWN PERSON';
+const UNKNOWN_PLATE_NAME = 'UNKNOWNPLATE';
 const KNOWN_FACE_TTL_MS = 4000;
 const FACE_UNKNOWN_STROKE = '#00ff88';
 const FACE_UNKNOWN_BG = 'rgba(0, 50, 20, 0.8)';
 const FACE_KNOWN_STROKE = '#4da3ff';
 const FACE_KNOWN_BG = 'rgba(15, 55, 120, 0.82)';
+const PLATE_UNKNOWN_STROKE = '#FFD700';
+const PLATE_UNKNOWN_BG = 'rgba(100, 80, 0, 0.8)';
+const PLATE_KNOWN_STROKE = '#ff9f1a';
+const PLATE_KNOWN_BG = 'rgba(110, 48, 0, 0.84)';
+const PLATE_ALLOWED_STROKE = '#38d66b';
+const PLATE_ALLOWED_BG = 'rgba(12, 84, 28, 0.84)';
+const PLATE_DENIED_STROKE = '#ff4d4f';
+const PLATE_DENIED_BG = 'rgba(110, 12, 16, 0.84)';
 
 function normalizeFaceName(name: string | undefined): string {
   return (name ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
@@ -53,10 +68,22 @@ function resolveFaceName(det: Detection, faceNameOverrides: Record<string, strin
   return det.face_name;
 }
 
+function resolvePlateName(det: Detection, plateNameOverrides: Record<string, string>): string | undefined {
+  if (det.plate_id && plateNameOverrides[det.plate_id]) {
+    return plateNameOverrides[det.plate_id];
+  }
+  return det.plate_name;
+}
+
+function normalizePlateName(name: string | undefined): string {
+  return (name ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
 export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   detections,
   faceNameOverrides = {},
   hiddenFaceIds = [],
+  plateNameOverrides = {},
 }) => {
   const [persistedKnownFaces, setPersistedKnownFaces] = useState<Record<string, PersistedKnownFace>>({});
   const hiddenFaceIdSet = useMemo(() => new Set(hiddenFaceIds), [hiddenFaceIds]);
@@ -161,13 +188,35 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       }
 
       const isPlate = normalizedLabel === 'license plate';
+      const resolvedPlateName = isPlate ? resolvePlateName(det, plateNameOverrides) : undefined;
+      const normalizedPlateName = normalizePlateName(resolvedPlateName);
+      const isKnownPlate = isPlate && Boolean(normalizedPlateName) && normalizedPlateName !== UNKNOWN_PLATE_NAME;
+      const plateLabel = isPlate ? (resolvedPlateName ?? det.label) : det.label;
+      const plateStrokeColor = !isPlate
+        ? FACE_UNKNOWN_STROKE
+        : !isKnownPlate
+          ? PLATE_UNKNOWN_STROKE
+          : det.plate_allowed === true
+            ? PLATE_ALLOWED_STROKE
+            : det.plate_allowed === false
+              ? PLATE_DENIED_STROKE
+              : PLATE_KNOWN_STROKE;
+      const plateBgColor = !isPlate
+        ? FACE_UNKNOWN_BG
+        : !isKnownPlate
+          ? PLATE_UNKNOWN_BG
+          : det.plate_allowed === true
+            ? PLATE_ALLOWED_BG
+            : det.plate_allowed === false
+              ? PLATE_DENIED_BG
+              : PLATE_KNOWN_BG;
       items.push({
         key: det.id,
-        label: det.label,
+        label: plateLabel,
         confidence: det.confidence,
         box: det.box,
-        strokeColor: isPlate ? '#FFD700' : FACE_UNKNOWN_STROKE,
-        bgColor: isPlate ? 'rgba(100, 80, 0, 0.8)' : FACE_UNKNOWN_BG,
+        strokeColor: plateStrokeColor,
+        bgColor: plateBgColor,
       });
     }
 
@@ -186,7 +235,7 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     }
 
     return items;
-  }, [detections, faceNameOverrides, hiddenFaceIdSet, persistedKnownFaces]);
+  }, [detections, faceNameOverrides, hiddenFaceIdSet, persistedKnownFaces, plateNameOverrides]);
 
   return (
     <div className="absolute inset-0 z-10 pointer-events-none overflow-hidden">

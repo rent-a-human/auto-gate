@@ -8,6 +8,7 @@
   "cameraWidth": 640,
   "cameraHeight": 480,
   "cameraFps": 12,
-  "detectionFps": 0.5,
-  "faceMatchThreshold": 12
+  "detectionFps": 1,
+  "faceMatchThreshold": 12,
+  "visionMode": "plates"
 }
