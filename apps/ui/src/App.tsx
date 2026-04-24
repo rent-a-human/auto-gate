@@ -5,6 +5,7 @@ import { CalibrationPanel } from './components/CalibrationPanel';
 import { TelemetryPanel } from './components/TelemetryPanel';
 import { useWebSocket } from './hooks/useWebSocket';
 import AgenteView from './components/AgenteView';
+import IngresoView from './components/IngresoView';
 
 const WS_URL = `ws://127.0.0.1:8080`;
 const CAMERA_URL = `http://127.0.0.1:8081/stream`;
@@ -102,6 +103,19 @@ function CarsRoute() {
   );
 }
 
+function IngresoRoute() {
+  const { telemetry, detections, stats, sendCommand, connected } = useWebSocket(WS_URL);
+
+  return (
+    <IngresoView
+      wsUrl={WS_URL}
+      telemetry={{ ...telemetry, detections, stats }}
+      sendCommand={sendCommand}
+      connected={connected}
+    />
+  );
+}
+
 function App() {
   return (
     <Router>
@@ -109,6 +123,7 @@ function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/agente" element={<AgenteRoute />} />
         <Route path="/cars" element={<CarsRoute />} />
+        <Route path="/ingreso" element={<IngresoRoute />} />
       </Routes>
     </Router>
   );

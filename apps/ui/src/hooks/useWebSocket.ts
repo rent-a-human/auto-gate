@@ -28,6 +28,7 @@ export const useWebSocket = (url: string) => {
     proximity: [0, 0, 0, 0],
   });
   const [detections, setDetections] = useState<Detection[]>([]);
+  const [stats, setStats] = useState<any>({});
   const [connected, setConnected] = useState(false);
   const ws = useRef<WebSocket | null>(null);
 
@@ -49,6 +50,7 @@ export const useWebSocket = (url: string) => {
           setTelemetry(data);
         } else if (data.type === 'detections') {
           setDetections(data.detections);
+          if (data.stats) setStats(data.stats);
         }
       };
 
@@ -79,5 +81,5 @@ export const useWebSocket = (url: string) => {
     }
   }, []);
 
-  return { telemetry, detections, connected, sendCommand };
+  return { telemetry, detections, stats, connected, sendCommand };
 };

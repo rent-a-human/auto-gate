@@ -10,10 +10,18 @@ from pathlib import Path
 from PIL import Image
 import imagehash
 import io
+import os
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
 try:
     import pytesseract
 except Exception:
     pytesseract = None
+
+XAI_API_KEY = os.getenv("XAI_API_KEY")
 
 # Configuration
 STREAM_URL = "http://127.0.0.1:8081/stream"
@@ -41,6 +49,7 @@ PLATE_SAMPLE_STACK_DISTANCE = 4
 # Plate deduplication
 PLATE_HASH_THRESHOLD = 8   # Max Hamming distance to consider plates "the same"
 _last_plate_hash = None    # imagehash of the last plate crop we sent
+_grok_requests_count = 0   # Total Grok API calls made
 
 # Padding (pixels) added around the detected plate bounding box before cropping
 PLATE_PAD_H = 40   # horizontal — extra width to capture full plate numbers
@@ -535,6 +544,56 @@ def encode_plate_crop(frame_bgr, x, y, w, h):
     return b64, phash
 
 
+def extract_plate_text_grok(image_b64):
+    global _grok_requests_count
+    if not XAI_API_KEY:
+        print("XAI_API_KEY not found in environment")
+        return None, None
+
+    _grok_requests_count += 1
+
+    headers = {
+        "Authorization": f"Bearer {XAI_API_KEY}",
+        "Content-Type": "application/json"
+    }
+
+    payload = {
+        "model": "grok-vision-beta",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "What is the license plate number in this image? Return ONLY the alphanumeric characters, nothing else. If you are not sure, try your best but keep it concise."},
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{image_b64}"
+                        }
+                    }
+                ]
+            }
+        ],
+        "temperature": 0
+    }
+
+    try:
+        response = requests.post("https://api.x.ai/v1/chat/completions", headers=headers, json=payload, timeout=8)
+        if response.status_code == 200:
+            result = response.json()
+            text = result['choices'][0]['message']['content'].strip().upper()
+            # Basic validation: remove whitespace and non-alphanumeric
+            text = "".join(ch for ch in text if ch.isalnum())
+            if len(text) >= MIN_PLATE_CHARS:
+                print(f"Grok OCR success: {text}")
+                return text, 0.95
+        else:
+            print(f"Grok API error: {response.status_code} {response.text}")
+    except Exception as e:
+        print(f"Grok API failed: {e}")
+
+    return None, None
+
+
 def extract_plate_text(frame_bgr, x, y, w, h):
     if pytesseract is None:
         return None, None
@@ -723,13 +782,19 @@ def main():
                         if updated_plate:
                             plate_name = updated_plate["name"]
                 else:
-                    ocr_name, ocr_confidence = extract_plate_text(frame, px1, py1, pw, ph)
-                    if ocr_name:
-                        new_plate = plate_db.register_or_merge(ocr_name, phash, b64_crop)
-                        if new_plate:
-                            plate_id = new_plate["id"]
-                            plate_name = new_plate["name"]
-                            plate_confidence = ocr_confidence
+                    # Choose OCR engine based on Vision Mode
+                    if plate_changed:
+                        if VISION_MODE == "ingreso":
+                            ocr_name, ocr_confidence = extract_plate_text_grok(b64_crop)
+                        else:
+                            ocr_name, ocr_confidence = extract_plate_text(frame, px1, py1, pw, ph)
+                        
+                        if ocr_name:
+                            new_plate = plate_db.register_or_merge(ocr_name, phash, b64_crop)
+                            if new_plate:
+                                plate_id = new_plate["id"]
+                                plate_name = new_plate["name"]
+                                plate_confidence = ocr_confidence
 
             det_payload = {
                 "id": str(uuid.uuid4())[:8],
@@ -756,7 +821,13 @@ def main():
             active.append(det_payload)
 
         try:
-            r = requests.post(API_URL, json={"detections": active}, timeout=DETECTIONS_POST_TIMEOUT)
+            payload = {
+                "detections": active,
+                "stats": {
+                    "grok_requests": _grok_requests_count
+                }
+            }
+            r = requests.post(API_URL, json=payload, timeout=DETECTIONS_POST_TIMEOUT)
             if r.status_code == 200:
                 data = r.json()
                 if 'detection_fps' in data:
@@ -764,7 +835,10 @@ def main():
                 if 'face_match_threshold' in data:
                     FACE_HASH_THRESHOLD = int(data['face_match_threshold'])
                 if 'vision_mode' in data:
-                    VISION_MODE = "plates" if data['vision_mode'] == 'plates' else "all"
+                    if data['vision_mode'] == 'ingreso':
+                        VISION_MODE = 'ingreso'
+                    else:
+                        VISION_MODE = "plates" if data['vision_mode'] == 'plates' else "all"
             else:
                 print(f"Detection API error: status={r.status_code}")
         except Exception as exc:

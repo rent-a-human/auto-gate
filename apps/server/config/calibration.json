@@ -4,11 +4,11 @@
   "steeringInvert": false,
   "throttleInvert": false,
   "serialPort": "auto",
-  "cameraDevice": "/dev/video0",
+  "cameraDevice": "0",
   "cameraWidth": 640,
   "cameraHeight": 480,
   "cameraFps": 12,
-  "detectionFps": 0.5,
-  "faceMatchThreshold": 9,
+  "detectionFps": 1,
+  "faceMatchThreshold": 11,
   "visionMode": "all"
 }

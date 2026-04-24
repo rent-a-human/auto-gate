@@ -361,7 +361,11 @@ async function main() {
         console.log('Face match threshold updated to:', cmd.value);
         break;
       case 'set_vision_mode':
-        currentVisionMode = cmd.value === 'plates' ? 'plates' : 'all';
+        if (cmd.value === 'ingreso') {
+          currentVisionMode = 'ingreso';
+        } else {
+          currentVisionMode = cmd.value === 'plates' ? 'plates' : 'all';
+        }
         saveConfig({ visionMode: currentVisionMode });
         console.log('Vision mode updated to:', currentVisionMode);
         break;
@@ -389,7 +393,8 @@ async function main() {
 
     ws.broadcast({
       type: 'detections',
-      detections
+      detections,
+      stats: req.body?.stats
     });
     res.json({
       detection_fps: currentDetectionFps,

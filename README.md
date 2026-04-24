@@ -10,6 +10,11 @@ sudo apt update
 sudo apt install -y nodejs npm ffmpeg bluez bluetooth tailscale
 ```
 
+**macOS Alternative:**
+```bash
+brew install node ffmpeg tesseract
+```
+
 ### 2. PS5 Controller & HID Permissions (Linux)
 1. Put DualSense into pairing mode (Options + PS button until it blinks).
 2. Pair via Bluetooth:
@@ -34,10 +39,16 @@ sudo tailscale up
 
 ### 4. Running the Project
 ```bash
-# Install dependencies
+# Install Node dependencies
 npm install
 
-# Start both Server and UI in development mode
+# Setup Python Virtual Environment
+bash apps/server/setup_venv.sh
+
+# Configure xAI API Key (Optional, for /ingreso route)
+echo "XAI_API_KEY=your_key_here" > apps/server/.env
+
+# Start everything
 npm run dev
 
 # Or build and start server
@@ -126,4 +137,21 @@ Settings are persisted in `apps/server/config/calibration.json`:
 
 ```bash
 sudo apt install -y tesseract-ocr
+```
+
+### 🧠 AI Vision (Experimental)
+- The `/ingreso` route utilizes **xAI Grok Vision** for high-precision license plate recognition.
+- It bypasses Tesseract for superior accuracy but requires an `XAI_API_KEY` in `apps/server/.env`.
+- To save costs and API usage, it uses a visual deduplication algorithm to only analyze frames when a significant visual change is detected.
+
+### 🚗 Routing Guide
+- `/`: Main Control Dashboard.
+- `/agente`: Face + Plate Recognition (Standard/Tesseract).
+- `/cars`: Plate-only Recognition (Standard/Tesseract).
+- `/ingreso`: High-precision Plate Recognition (Experimental/Grok Vision).
+```
+python3 -m pip install -r apps/server/requirements.txt
+```
+```
+brew install tesseract
 ```

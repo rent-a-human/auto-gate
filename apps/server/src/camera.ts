@@ -25,16 +25,31 @@ export class CameraStreamer {
     if (this.ffmpegProcess) return;
 
     console.log('Starting shared ffmpeg process...');
-    const ffmpeg = spawn('ffmpeg', [
-      '-f', 'v4l2',
-      '-framerate', '30',
-      '-video_size', `${this.config.cameraWidth}x${this.config.cameraHeight}`,
-      '-i', this.config.cameraDevice,
-      '-f', 'mjpeg',
-      '-q:v', '5',
-      '-an',
-      'pipe:1'
-    ]);
+    const isMac = process.platform === 'darwin';
+    const ffmpegArgs = isMac 
+      ? [
+          '-f', 'avfoundation',
+          '-framerate', '30',
+          '-video_size', `${this.config.cameraWidth}x${this.config.cameraHeight}`,
+          '-i', this.config.cameraDevice,
+          '-f', 'mjpeg',
+          '-q:v', '5',
+          '-an',
+          'pipe:1'
+        ]
+      : [
+          '-f', 'v4l2',
+          '-framerate', '30',
+          '-video_size', `${this.config.cameraWidth}x${this.config.cameraHeight}`,
+          '-i', this.config.cameraDevice,
+          '-f', 'mjpeg',
+          '-q:v', '5',
+          '-an',
+          'pipe:1'
+        ];
+
+    console.log(`Starting shared ffmpeg process with args: ${ffmpegArgs.join(' ')}`);
+    const ffmpeg = spawn('ffmpeg', ffmpegArgs);
 
     this.ffmpegProcess = ffmpeg;
 
